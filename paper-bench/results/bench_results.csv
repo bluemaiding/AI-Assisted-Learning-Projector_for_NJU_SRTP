@@ -1,22 +1,85 @@
 ﻿photo,detector,result,mm_mean_max,corner_px_max,ms
-batch2_01_math_white.jpg,text_refine,未检出,—,—,3895.4
-batch2_02_math_rot.jpg,text_refine,未检出,—,—,3927.3
-batch2_03_digital_hw.jpg,text_refine,未检出,—,—,3260.7
-batch2_04_digital_rot.jpg,text_refine,未检出,—,—,1825.6
-batch2_05_digital_rot2.jpg,text_refine,未检出,—,—,2249.8
-batch2_06_digital_90.jpg,text_refine,未检出,—,—,1578.4
-batch2_07_digital_90b.jpg,text_refine,未检出,—,—,970.2
-batch2_08_math_bright.jpg,text_refine,未检出,—,—,2345.4
-batch2_09_math_dim.jpg,text_refine,未检出,—,—,2650.8
-batch2_10_book_p82.jpg,text_refine,未检出,—,—,2399.8
-batch2_11_book_p83.jpg,text_refine,未检出,—,—,2646.0
-batch2_12_book_p164.jpg,text_refine,未检出,—,—,2657.6
-batch2_13_book_open.jpg,text_refine,未检出,—,—,3306.3
-new_photo1.jpg,text_refine,找对,1.44 / 4.10,24.8,2732.3
-new_photo2.jpg,text_refine,找对,1.25 / 3.23,21.5,2717.7
-new_photo3.jpg,text_refine,找对,1.42 / 3.47,17.1,2428.7
-new_photo4.jpg,text_refine,找对,1.11 / 2.27,14.3,2618.2
-photo1.jpg,text_refine,找错,14.46 / 21.79,158.0,2784.1
-photo2.jpg,text_refine,未检出,—,—,3800.0
-photo3.jpg,text_refine,找对,1.29 / 2.38,16.0,2632.0
-photo4.jpg,text_refine,未检出,—,—,4561.2
+batch2_01_math_white.jpg,canny,未检出,—,—,17.9
+batch2_01_math_white.jpg,canny_clahe,未检出,—,—,10.9
+batch2_01_math_white.jpg,edges_v2,找错,132.56 / 275.41,1744.1,2662.0
+batch2_01_math_white.jpg,text_refine,未检出,—,—,1749.9
+batch2_02_math_rot.jpg,canny,未检出,—,—,10.4
+batch2_02_math_rot.jpg,canny_clahe,未检出,—,—,14.2
+batch2_02_math_rot.jpg,edges_v2,未检出,—,—,514.6
+batch2_02_math_rot.jpg,text_refine,未检出,—,—,1515.9
+batch2_03_digital_hw.jpg,canny,找错,1205.08 / 2965.69,2747.0,12.6
+batch2_03_digital_hw.jpg,canny_clahe,找错,1221.56 / 3042.08,2747.0,12.1
+batch2_03_digital_hw.jpg,edges_v2,找错,70.48 / 165.00,1043.9,2771.5
+batch2_03_digital_hw.jpg,text_refine,未检出,—,—,1471.1
+batch2_04_digital_rot.jpg,canny,未检出,—,—,11.0
+batch2_04_digital_rot.jpg,canny_clahe,未检出,—,—,11.2
+batch2_04_digital_rot.jpg,edges_v2,找错,139.86 / 240.57,1970.7,29350.1
+batch2_04_digital_rot.jpg,text_refine,未检出,—,—,1135.3
+batch2_05_digital_rot2.jpg,canny,未检出,—,—,10.4
+batch2_05_digital_rot2.jpg,canny_clahe,未检出,—,—,10.3
+batch2_05_digital_rot2.jpg,edges_v2,未检出,—,—,1094.7
+batch2_05_digital_rot2.jpg,text_refine,未检出,—,—,1164.0
+batch2_06_digital_90.jpg,canny,未检出,—,—,12.3
+batch2_06_digital_90.jpg,canny_clahe,未检出,—,—,10.6
+batch2_06_digital_90.jpg,edges_v2,未检出,—,—,2890.3
+batch2_06_digital_90.jpg,text_refine,未检出,—,—,950.3
+batch2_07_digital_90b.jpg,canny,未检出,—,—,9.7
+batch2_07_digital_90b.jpg,canny_clahe,未检出,—,—,19.5
+batch2_07_digital_90b.jpg,edges_v2,未检出,—,—,1319.3
+batch2_07_digital_90b.jpg,text_refine,未检出,—,—,635.8
+batch2_08_math_bright.jpg,canny,未检出,—,—,14.1
+batch2_08_math_bright.jpg,canny_clahe,未检出,—,—,14.0
+batch2_08_math_bright.jpg,edges_v2,未检出,—,—,389.7
+batch2_08_math_bright.jpg,text_refine,未检出,—,—,1449.4
+batch2_09_math_dim.jpg,canny,未检出,—,—,9.5
+batch2_09_math_dim.jpg,canny_clahe,未检出,—,—,11.2
+batch2_09_math_dim.jpg,edges_v2,未检出,—,—,451.1
+batch2_09_math_dim.jpg,text_refine,未检出,—,—,1657.5
+batch2_10_book_p82.jpg,canny,未检出,—,—,12.2
+batch2_10_book_p82.jpg,canny_clahe,未检出,—,—,11.2
+batch2_10_book_p82.jpg,edges_v2,未检出,—,—,523.9
+batch2_10_book_p82.jpg,text_refine,未检出,—,—,1952.4
+batch2_11_book_p83.jpg,canny,未检出,—,—,9.1
+batch2_11_book_p83.jpg,canny_clahe,未检出,—,—,13.0
+batch2_11_book_p83.jpg,edges_v2,找错,16.56 / 30.83,307.4,2555.3
+batch2_11_book_p83.jpg,text_refine,未检出,—,—,1838.7
+batch2_12_book_p164.jpg,canny,未检出,—,—,10.2
+batch2_12_book_p164.jpg,canny_clahe,未检出,—,—,22.0
+batch2_12_book_p164.jpg,edges_v2,找错,108.39 / 257.98,1437.0,1202.8
+batch2_12_book_p164.jpg,text_refine,未检出,—,—,2273.5
+batch2_13_book_open.jpg,canny,未检出,—,—,9.9
+batch2_13_book_open.jpg,canny_clahe,未检出,—,—,16.0
+batch2_13_book_open.jpg,edges_v2,未检出,—,—,522.2
+batch2_13_book_open.jpg,text_refine,未检出,—,—,2542.3
+new_photo1.jpg,canny,未检出,—,—,8.8
+new_photo1.jpg,canny_clahe,找对,3.41 / 12.22,76.9,14.7
+new_photo1.jpg,edges_v2,找错,178.70 / 350.19,1065.1,9757.7
+new_photo1.jpg,text_refine,找对,1.44 / 4.10,24.8,2010.0
+new_photo2.jpg,canny,未检出,—,—,8.1
+new_photo2.jpg,canny_clahe,找错,6.12 / 11.38,85.2,8.9
+new_photo2.jpg,edges_v2,找错,113.20 / 219.91,905.1,27699.7
+new_photo2.jpg,text_refine,找对,1.25 / 3.23,21.5,2356.6
+new_photo3.jpg,canny,未检出,—,—,8.7
+new_photo3.jpg,canny_clahe,找对,4.06 / 14.48,74.6,9.1
+new_photo3.jpg,edges_v2,找错,146.39 / 193.50,1293.4,9216.8
+new_photo3.jpg,text_refine,找对,1.42 / 3.47,17.1,2622.7
+new_photo4.jpg,canny,未检出,—,—,8.1
+new_photo4.jpg,canny_clahe,未检出,—,—,11.0
+new_photo4.jpg,edges_v2,未检出,—,—,1366.6
+new_photo4.jpg,text_refine,找对,1.11 / 2.27,14.3,3291.5
+photo1.jpg,canny,未检出,—,—,8.5
+photo1.jpg,canny_clahe,未检出,—,—,9.0
+photo1.jpg,edges_v2,找错,18.98 / 50.00,476.3,4145.5
+photo1.jpg,text_refine,找错,14.46 / 21.79,158.0,2180.3
+photo2.jpg,canny,未检出,—,—,8.4
+photo2.jpg,canny_clahe,未检出,—,—,9.9
+photo2.jpg,edges_v2,未检出,—,—,541.2
+photo2.jpg,text_refine,未检出,—,—,3285.1
+photo3.jpg,canny,未检出,—,—,7.5
+photo3.jpg,canny_clahe,未检出,—,—,9.4
+photo3.jpg,edges_v2,未检出,—,—,444.7
+photo3.jpg,text_refine,找对,1.29 / 2.38,16.0,2031.1
+photo4.jpg,canny,未检出,—,—,9.3
+photo4.jpg,canny_clahe,未检出,—,—,9.4
+photo4.jpg,edges_v2,找错,60.87 / 83.36,916.2,3530.5
+photo4.jpg,text_refine,未检出,—,—,2668.5
