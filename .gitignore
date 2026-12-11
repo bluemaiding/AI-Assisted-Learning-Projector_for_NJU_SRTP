@@ -1,0 +1,12 @@
+# Python
+__pycache__/
+*.pyc
+
+# PlatformIO 构建产物
+.pio/
+
+# 编辑器 / IDE
+.vscode/
+
+# 修改前备份（版本由 git 管理，不重复入库）
+*.bak-*

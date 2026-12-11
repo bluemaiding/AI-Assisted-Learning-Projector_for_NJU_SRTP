@@ -1,0 +1,6 @@
+.pio/
+__pycache__/
+*.pyc
+runs/*
+!runs/.gitkeep
+compile_commands.json

@@ -1,0 +1,22 @@
+﻿photo,detector,result,mm_mean_max,corner_px_max,ms
+batch2_01_math_white.jpg,text_refine,未检出,—,—,3895.4
+batch2_02_math_rot.jpg,text_refine,未检出,—,—,3927.3
+batch2_03_digital_hw.jpg,text_refine,未检出,—,—,3260.7
+batch2_04_digital_rot.jpg,text_refine,未检出,—,—,1825.6
+batch2_05_digital_rot2.jpg,text_refine,未检出,—,—,2249.8
+batch2_06_digital_90.jpg,text_refine,未检出,—,—,1578.4
+batch2_07_digital_90b.jpg,text_refine,未检出,—,—,970.2
+batch2_08_math_bright.jpg,text_refine,未检出,—,—,2345.4
+batch2_09_math_dim.jpg,text_refine,未检出,—,—,2650.8
+batch2_10_book_p82.jpg,text_refine,未检出,—,—,2399.8
+batch2_11_book_p83.jpg,text_refine,未检出,—,—,2646.0
+batch2_12_book_p164.jpg,text_refine,未检出,—,—,2657.6
+batch2_13_book_open.jpg,text_refine,未检出,—,—,3306.3
+new_photo1.jpg,text_refine,找对,1.44 / 4.10,24.8,2732.3
+new_photo2.jpg,text_refine,找对,1.25 / 3.23,21.5,2717.7
+new_photo3.jpg,text_refine,找对,1.42 / 3.47,17.1,2428.7
+new_photo4.jpg,text_refine,找对,1.11 / 2.27,14.3,2618.2
+photo1.jpg,text_refine,找错,14.46 / 21.79,158.0,2784.1
+photo2.jpg,text_refine,未检出,—,—,3800.0
+photo3.jpg,text_refine,找对,1.29 / 2.38,16.0,2632.0
+photo4.jpg,text_refine,未检出,—,—,4561.2
