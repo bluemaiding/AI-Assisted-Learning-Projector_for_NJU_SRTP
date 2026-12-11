@@ -2,26 +2,47 @@
 
 南京大学大创项目「基于学习过程感知的多模态 AI 投影学习系统」的 demo 代码。
 
+## 现在只用这一个纸张检测入口
+
+1. 新拍的原照片全部放入 `待测图片/`，不用改名、分类或手工框纸。
+2. 双击根目录 `纸张检测.cmd`，自动检测这个文件夹；也可在窗口选择其他图片。
+3. 橙色框是算法候选，不保证正确。取消勾选“显示自动框”可看原图；上一张/下一张逐张检查。
+4. 原尺寸框图和 `result.json` 自动保存到 `检测结果/` 的独立批次目录，绝不覆盖原照片。
+5. 未检出也保存无框图片和原因；坐标单位为原图像素，不测纸张实际厘米尺寸。
+
+这次整理没有调整检测算法。原图、首次人工标注和历史失败结果全部保留。
+
 ## 结构
 
 - `esp32-bringup/` — ESP32-S3 外设点亮与串口链路（PlatformIO）
-- `homography-demo/` — 单应性标定与纸面检测 demo v2
-- `paper-bench/` — 找纸定位评测台（text_refine 等检测器 + 21 张实拍回归）
-- `paper-track/` — 投影角标跟踪 v2
+- `paper-vision/` — 当前唯一纸张检测程序、冻结检测器及自动测试
+- `待测图片/` — 新照片唯一投递位置
+- `检测结果/` — 当前程序的框图与检测记录（不提交重复结果图）
+- `历史图片/` — 从旧目录集中迁移的 30 张原始素材，未重编码
+- `历史资料/` — 旧 demo、标注、调试图、运行证据及迁移记录；不是日常运行入口
 - `serial-link/` — 主控与投影模组串口协议
-- `pic/` — 演示图片
+- `memory/` — 既有项目笔记，本次未改动
 
-## paper-bench 快速上手
+## 历史实验：手动纸面坐标与旧算法评测
+
+原 `homography-demo/`、`paper-bench/`、`paper-track/` 及跟踪脚本已归档到 `历史资料/视觉实验-20261211/`。
+旧手动流程为：手选四角 → 展开纸面 → 框选题目 → 映射回原照片 → 保存/重放。
+这不是自动检测或真实投影精度验收；旧检测代码不变。
+原理、操作与验证见 [项目说明](memory/progress-paper-mapping-20261211.md)。
+
+旧报告仍保存整理前路径，不能直接假定旧启动器可运行。`历史资料/迁移记录.json` 记录逐文件旧路径、新路径和 SHA-256；
+`paper-vision/history.py` 的 `read_record(path, root)` 在内存中适配旧记录，不改写冻结报告。
+
+## 当前程序的可复现运行
 
 ```
-cd paper-bench
-python paper_bench.py run text_refine   # 跑全 21 张回归
-python paper_bench.py                   # 跑全部检测器
+python -X utf8 paper-vision/app.py --headless  # 不开窗口，检测待测图片并保存框图
+python -X utf8 -m unittest discover -s paper-vision -p "test_*.py" -v
 ```
 
-结果（CSV + 叠加图）输出到 `paper-bench/results/`。
+重复运行会新建批次。候选数量不是正确率，软件测试通过也不表示实际识别可靠。
 
 ## 环境依赖
 
-- Python 3.13 + OpenCV 4.14（`opencv-contrib-python<5`）+ numpy
+- Python 3.13 + OpenCV 4.14（`opencv-contrib-python<5`）+ numpy + Pillow；窗口使用 Python 自带 Tkinter
 - ESP32 部分：PlatformIO（espressif32 平台）
