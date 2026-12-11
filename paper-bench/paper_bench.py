@@ -206,6 +206,24 @@ def tr_fit_line(P):
                        cv2.DIST_HUBER, 0, 0.01, 0.01).ravel()
 
 
+def tr_fit_robust(pts, res_tol=40.0, iters=2):
+    """直线拟合 + 残差剔除（迭代 iters 轮）。
+    返回 (line, keep, res_last)：keep 是相对传入 pts 的布尔掩膜（幸存点），
+    res_last 是最后一次拟合的残差（对应过滤前的幸存点，仅供调试）。
+    用掩膜而非过滤后的点集返回，是为了让调用方能用同一掩膜同步过滤伴生数组（如段号）。"""
+    keep = np.ones(len(pts), bool)
+    line, res = None, None
+    for _ in range(iters):
+        line = tr_fit_line(pts[keep])
+        vx, vy, x0, y0 = line
+        res = np.abs((pts[keep, 0] - x0) * vy - (pts[keep, 1] - y0) * vx) / np.hypot(vx, vy)
+        bad = res > res_tol
+        if not bad.any() or keep.sum() - int(bad.sum()) <= 2:
+            break
+        keep[np.nonzero(keep)[0][bad]] = False
+    return line, keep, res
+
+
 def tr_text_block(g):
     """粗定位：找纸上的文字块。g 为缩小后的灰度图。
     返回 (文字块四角[左上,右上,右下,左下], 墨迹掩膜)；找不到返回 (None, None)。
@@ -288,8 +306,8 @@ def tr_edge_line(g, a, b, outward, dmax, start=10, ns=160, thr=4.0, ink=None, sc
             drp[tr_boxsum(inkp.astype(np.float64), int(2 * r / sc) + 9) > 0] = -1e9
         cols = np.arange(drp.shape[1])[None, :]
         if line is None:
-            ok = (drp >= thr).astype(np.float64)
             tl = 40
+            ok = (drp >= thr).astype(np.float64)
             pts = []
             for idx in np.array_split(np.arange(ns), 5):
                 frac = (tr_boxsum(ok[idx], 2 * tl + 1) > 0).mean(axis=0)   # ±tl 内有下降的采样线比例
@@ -302,19 +320,38 @@ def tr_edge_line(g, a, b, outward, dmax, start=10, ns=160, thr=4.0, ink=None, sc
                 km = drp[idx, lc] >= thr
                 if km.sum() == 0:
                     continue
-                pts.append(base[idx][km].mean(axis=0)
-                           + outward * (start + np.median(lc[km]) + 2 * r))
-            if len(pts) < 2:
-                return None
-            pts = np.array(pts)
-            for _ in range(2):           # 各段互相印证：与多数段不在一条直线上的段剔除
-                line = tr_fit_line(pts)
-                vx, vy, x0, y0 = line
-                res = np.abs((pts[:, 0] - x0) * vy - (pts[:, 1] - y0) * vx) / np.hypot(vx, vy)
-                if res.max() <= 40.0 or len(pts) <= 2:
-                    break
-                pts = pts[res <= 40.0]
-            if len(pts) < 2:
+                pts.append(base[idx][km] + outward * (start + lc[km] + 2 * r)[:, None])
+            if len(pts) >= 2:
+                pts = np.vstack(pts)
+                line, keep, _ = tr_fit_robust(pts)
+                pts = pts[keep]
+            if line is not None and len(pts) >= 2:
+                line, tol = tr_fit_line(pts), 40.0
+            else:
+                line = None
+        if line is None:
+            # 兜底：浅色桌/书页上交界弱（逐线最大 drp 中位数可低于 thr），
+            # 段级 frac>=0.5 凑不齐互证。改为每条线各自取最早交界（种子门槛 0.75*thr），
+            # 点集鲁棒拟合后要求内点跨 >=2 段且数量足够，防止被单条折痕/异物带偏。
+            thr_seed = 0.75 * thr
+            ok = (drp >= thr_seed).astype(np.float64)
+            has = tr_boxsum(ok, 2 * tl + 1) > 0            # 每条线 ±tl 搜索范围内要有候选交界（平滑单点噪声）
+            rows = np.nonzero(has.any(axis=1))[0]
+            if len(rows):
+                j0 = np.argmax(has, axis=1)                # 每条线自己的最早候选位置
+                lc = np.empty(ns, int)
+                lc[rows] = [max(0, j0[i] - tl)
+                            + np.argmax(drp[i, max(0, j0[i] - tl):min(drp.shape[1], j0[i] + tl + 1)])
+                            for i in rows]
+                pts = base[rows] + outward * (start + lc[rows] + 2 * r)[:, None]
+                seg_of = (rows // (ns // 5)).clip(0, 4)    # 每个点属于 5 段中的哪一段
+                line, keep, _ = tr_fit_robust(pts)
+                if line is not None and keep.sum() >= max(10, ns // 12) \
+                        and len(np.unique(seg_of[keep])) >= 2:
+                    pts = pts[keep]
+                else:
+                    line = None
+            if line is None:
                 return None
             line, tol = tr_fit_line(pts), 40.0
         vx, vy, x0, y0 = line
@@ -361,7 +398,7 @@ def text_refine(bgr, long_side=2000):
         n = np.array([-d[1], d[0]])
         if np.dot((a + b) / 2 - c, n) < 0:
             n = -n                                         # 保证指向纸外
-        dmax = int(0.60 * np.linalg.norm(blk[(i + 3) % 4] - blk[i])) + 24
+        dmax = int(0.80 * np.linalg.norm(blk[(i + 3) % 4] - blk[i])) + 24
         r = tr_edge_line(gf, a, b, n, dmax, ink=ink, sc=sc)
         if r is None:
             return None
