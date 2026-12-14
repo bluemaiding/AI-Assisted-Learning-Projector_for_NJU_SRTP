@@ -18,3 +18,7 @@ paper-bench/results/label/
 /检测结果/
 # 归档后沿用原先的标注过程渲染忽略规则。
 /历史资料/视觉实验-20261211/paper-bench/results/label/
+
+# 摄像头采集产生的调试素材（录像、采集命名截图），不入库
+/待测图片/*.mp4
+/待测图片/cam_*.jpg
