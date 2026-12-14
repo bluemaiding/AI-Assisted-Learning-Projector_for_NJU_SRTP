@@ -121,3 +121,18 @@ python paper_bench.py                      # 全部检测器
 **结论**：主因（文字块与纸边几何失配）的结构修复已就位且回归安全；batch2 检出数未变，瓶颈转移到对抗场景的线质量，需要新的边证据模型（极性双向/方向一致性/弱边二次验证）而非继续调阈值。
 
 诊断脚本：`dbg_sides.py`（逐边强度）、`dbg_vis.py`（复刻流程画四条拟合线，门槛在脚本内改）。
+
+## batch2 13 张真值标注完成 + 全检测器回归（2026-12-11）
+
+**标注（AI 目测辅助，用户可抽查）**：
+- 流程：亮度 Otsu→S 通道 Otsu+V>90 的 HSV 白纸分割取最大连通域 minAreaRect + cornerSubPix（`auto_init.py`，一次跑 13 张），渲染叠加图目检修正（`label_gt.py` v3 含 Sobel 裁剪面板/Hough 吸附，吸附噪声大基本弃用）。顺序约定：MM4=A4 竖版网格，quad 必须从**印刷页面左上角**起始——06/07 横拍要旋转一档（text-TL 在图像右上）。
+- 精度分层：01~07 高置信（叠加图贴合）；10~13 书页弯曲，quad=物理四角最佳拟合，含固有曲率误差；**08/09 低置信**：纸界在图内不可测（亮度/CLAHE/R−B 色度剖面均无台阶，纸撑满画幅），按边框外插，误差可能 ±15mm，note 写在 `label_work.json`。
+- 踩坑：cv2 中文路径（imread_cn 已封装）；order_quad 象限排序映射曾写反；Hough 吸附会抓回形针/画幅补边假线。
+- 数据：`ground_truth.json` 21 条全齐（key 带 .jpg）；标注工作区 `label_work.json` + `results/label/`（已 gitignore）。
+
+**回归结果（21 张 × 4 检测器，commit 1b81396）**：
+- 检出/找对：canny 1 检出 0 找对；canny_clahe 4 检出 2 找对（仅旧 8 张内）；edges_v2 10 检出 0 找对；text_refine 6 检出 5 找对（全在旧 8 张）。batch2 上 text_refine 仍 0 检出。
+- **edges_v2 在 batch2 的 5 张输出定性（原问题"歪但接近 vs 彻底抓错"）**：batch2_11(p83) mean 16.6/max 30.8mm——**歪但接近**（抓对了页，角点系统性偏移，可能与书页曲率有关）；batch2_01 132.6、batch2_03 70.5、batch2_04 139.9、batch2_12 108.4mm——**彻底抓错**。旧 8 张内 photo1 19.0/photo4 60.9/new_* 113~179 也全是抓错。edges_v2 全场 0/21，可判定该路线当前不可用，级联精修救不了 70mm 级别的错误。
+- 新 photo1 偏差 ~15mm 确认是旧真值本身偏（GT photo1 左上角自带偏差），非 text_refine 退步。
+
+**含义与下一步**：batch2 对 text_refine 仍 0/13，瓶颈维持"线质量/证据模型"结论不变；edges_v2 判死刑后，短线在 text_refine 证据模型上迭代（极性双向、方向一致性），长线考虑文本块驱动的 quad 回归。08/09 真值低置信，bench 上这两张的误差数字只看定性不看定量。
