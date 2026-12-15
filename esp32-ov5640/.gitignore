@@ -1,0 +1,13 @@
+# PlatformIO / 构建产物
+.pio/
+.pioenvs/
+.piolibdeps/
+
+# 本地证据目录（若以后加入抓图/日志）
+runs/
+*.bin
+*.elf
+*.map
+
+# 编辑器
+.vscode/

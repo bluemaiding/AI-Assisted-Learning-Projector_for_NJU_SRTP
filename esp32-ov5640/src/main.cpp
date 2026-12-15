@@ -1,0 +1,419 @@
+// ============================================================================
+// ATK-MC5640 (OV5640) x ESP32-S3-N16R8 取像固件
+//
+// 启动顺序（每一步都有串口回显，失败即停在那一步，不会静默）：
+//   1. 打印芯片 / PSRAM 信息
+//   2. SCCB 总线扫描 + 读 chip ID（期望 0x5640）
+//   3. 初始化摄像头（DVP 8 位 + JPEG）
+//   4. 起 softAP，浏览器看流
+//
+// 串口命令（115200，行尾回车）：
+//   ?        帮助
+//   i        重新扫描 SCCB 并读 chip ID
+//   j        抓一帧，打印字节数
+//   f0..f6   切分辨率（见 kFs 表）
+//   q0..q63  JPEG 质量，数字越小越清晰
+//   r        重新初始化摄像头（换了线之后不必重新烧录）
+// ============================================================================
+
+#include <Arduino.h>
+#include <Wire.h>
+#include <WiFi.h>
+#include <WebServer.h>
+#include "esp_camera.h"
+#include "pins.h"
+
+#define AP_SSID   "OV5640-TEST"
+#define AP_PASS   "12345678"
+#define SCCB_ADDR 0x3C
+
+// ---------------------------------------------------------------------------
+// 分辨率档位表
+// ---------------------------------------------------------------------------
+struct FsEntry {
+  framesize_t fs;
+  const char *name;
+};
+static const FsEntry kFs[] = {
+  {FRAMESIZE_QVGA,  "320x240"},
+  {FRAMESIZE_VGA,   "640x480"},
+  {FRAMESIZE_SVGA,  "800x600"},
+  {FRAMESIZE_XGA,   "1024x768"},
+  {FRAMESIZE_HD,    "1280x720"},
+  {FRAMESIZE_FHD,   "1920x1080"},
+  {FRAMESIZE_QSXGA, "2592x1944"},
+};
+static const int kFsCount = (int)(sizeof(kFs) / sizeof(kFs[0]));
+
+static WebServer server(80);
+static bool     camOK      = false;
+static uint8_t  gFsIdx     = 1;      // 默认 VGA
+static uint8_t  gQuality   = 12;
+static uint32_t gFrameCnt  = 0;
+static uint32_t gFps       = 0;
+static uint32_t gStatMs    = 0;
+static size_t   gLastLen   = 0;
+
+// ---------------------------------------------------------------------------
+// SCCB：16 位寄存器地址
+// ---------------------------------------------------------------------------
+static bool sccbRead(uint16_t reg, uint8_t &val) {
+  Wire.beginTransmission(SCCB_ADDR);
+  Wire.write((uint8_t)(reg >> 8));
+  Wire.write((uint8_t)(reg & 0xFF));
+  if (Wire.endTransmission(false) != 0) return false;
+  if (Wire.requestFrom((int)SCCB_ADDR, 1) != 1) return false;
+  val = (uint8_t)Wire.read();
+  return true;
+}
+
+static void sccbScan() {
+  int found = 0;
+  for (uint8_t a = 0x08; a < 0x78; a++) {
+    Wire.beginTransmission(a);
+    if (Wire.endTransmission() == 0) {
+      Serial.printf("  [i2c] 发现设备 0x%02X\n", a);
+      found++;
+    }
+  }
+  if (!found) Serial.println("  [i2c] 总线上没有任何设备应答");
+}
+
+// 返回 true 表示读到期望的 0x5640
+static bool probeChip(bool verbose) {
+  Wire.begin(PIN_SCCB_SDA, PIN_SCCB_SCL, 100000);
+  delay(20);
+
+  if (verbose) {
+    Serial.println("[2] SCCB 扫描");
+    sccbScan();
+  }
+
+  uint8_t hi = 0, lo = 0;
+  bool ok1 = sccbRead(0x300A, hi);
+  bool ok2 = sccbRead(0x300B, lo);
+  if (!ok1 || !ok2) {
+    Serial.println("  [sccb] 读 0x300A/0x300B 无应答 -> 芯片未上电 / 上拉缺失 / SDA SCL 接反");
+    return false;
+  }
+
+  Serial.printf("  chip id = 0x%02X%02X（期望 0x5640）\n", hi, lo);
+  if (hi != 0x56 || lo != 0x40) {
+    Serial.println("  [sccb] 有应答但 ID 不符 -> 不是 OV5640，或数据线/D0-D7 之外有误");
+    return false;
+  }
+  Serial.println("  [sccb] OK");
+  return true;
+}
+
+// ---------------------------------------------------------------------------
+// 摄像头
+// ---------------------------------------------------------------------------
+static bool camInit() {
+  camera_config_t cfg = {};
+  cfg.pin_pwdn     = PIN_PWDN;
+  cfg.pin_reset    = PIN_RESET;
+  cfg.pin_xclk     = PIN_XCLK;
+  cfg.pin_sccb_sda = PIN_SCCB_SDA;
+  cfg.pin_sccb_scl = PIN_SCCB_SCL;
+  cfg.pin_d0 = PIN_D0;  cfg.pin_d1 = PIN_D1;
+  cfg.pin_d2 = PIN_D2;  cfg.pin_d3 = PIN_D3;
+  cfg.pin_d4 = PIN_D4;  cfg.pin_d5 = PIN_D5;
+  cfg.pin_d6 = PIN_D6;  cfg.pin_d7 = PIN_D7;
+  cfg.pin_pclk  = PIN_PCLK;
+  cfg.pin_vsync = PIN_VSYNC;
+  cfg.pin_href  = PIN_HREF;
+
+  cfg.xclk_freq_hz  = 20000000;
+  cfg.ledc_timer    = LEDC_TIMER_0;
+  cfg.ledc_channel  = LEDC_CHANNEL_0;
+  cfg.pixel_format  = PIXFORMAT_JPEG;
+  cfg.frame_size    = kFs[gFsIdx].fs;
+  cfg.jpeg_quality  = gQuality;
+  cfg.fb_count      = 2;
+  cfg.fb_location   = CAMERA_FB_IN_PSRAM;
+  cfg.grab_mode     = CAMERA_GRAB_LATEST;
+  cfg.sccb_i2c_port = -1;
+
+  esp_err_t err = esp_camera_init(&cfg);
+  if (err != ESP_OK) {
+    Serial.printf("  [cam] esp_camera_init 失败，错误码 0x%X\n", err);
+    Serial.println("        ESP_ERR_NOT_FOUND(0x105) = 传感器无应答");
+    Serial.println("        ESP_ERR_NO_MEM(0x101)    = 帧缓存分配失败，PSRAM 没开？");
+    Serial.println("        ESP_ERR_INVALID_STATE    = 引脚冲突");
+    return false;
+  }
+
+  sensor_t *s = esp_camera_sensor_get();
+  if (s) Serial.printf("  [cam] sensor PID=0x%04X\n", s->id.PID);
+  return true;
+}
+
+// ---------------------------------------------------------------------------
+// 取帧
+// ---------------------------------------------------------------------------
+static camera_fb_t *grab() {
+  camera_fb_t *fb = esp_camera_fb_get();
+  if (fb) {
+    gFrameCnt++;
+    gLastLen = fb->len;
+  }
+  return fb;
+}
+
+// ---------------------------------------------------------------------------
+// Web
+// ---------------------------------------------------------------------------
+static const char *kPage = R"RAW(<!DOCTYPE html><html><head><meta charset="utf-8">
+<title>OV5640 @ ESP32-S3</title>
+<style>body{font-family:system-ui,sans-serif;margin:16px;background:#111;color:#eee}
+h3{margin:8px 0}button{margin:2px;padding:6px 10px;background:#2a2a2a;color:#eee;
+border:1px solid #444;border-radius:6px;cursor:pointer}button:hover{background:#3a3a3a}
+img{max-width:100%;border:1px solid #333;margin-top:12px}
+a{color:#6cf}code{color:#9f9}</style></head><body>
+<h3>OV5640 / ESP32-S3-N16R8</h3>
+<div>分辨率：<span id="fs">-</span> &nbsp; 质量 q<span id="q">-</span>
+&nbsp; 帧率：<span id="fps">-</span> fps &nbsp; 单帧：<span id="len">-</span> B</div>
+<div id="btns"></div>
+<div><img id="v" src="/stream"></div>
+<p><a href="/jpg" target="_blank">单帧原图 /jpg</a>（右键另存） &nbsp;|&nbsp;
+<a href="/status">/status</a></p>
+<script>
+const N=["320x240","640x480","800x600","1024x768","1280x720","1920x1080","2592x1944"];
+const b=document.getElementById('btns');
+N.forEach((n,i)=>{const x=document.createElement('button');
+ x.textContent=i+" "+n; x.onclick=()=>setFs(i); b.appendChild(x);});
+b.appendChild(document.createElement('br'));
+[30,20,12,8,4].forEach(q=>{const x=document.createElement('button');
+ x.textContent="q"+q; x.onclick=()=>setQ(q); b.appendChild(x);});
+function setFs(i){location.hash="";fetch('/set?fs='+i).then(()=>{
+ document.getElementById('v').src='/stream?t='+Date.now();});}
+function setQ(q){fetch('/set?q='+q);}
+function upd(){fetch('/status').then(r=>r.json()).then(j=>{
+ document.getElementById('fs').textContent=j.fs;
+ document.getElementById('q').textContent=j.q;
+ document.getElementById('fps').textContent=j.fps;
+ document.getElementById('len').textContent=j.len;});}
+setInterval(upd,1000); upd();
+</script></body></html>)RAW";
+
+static void handleRoot() {
+  server.send_P(200, "text/html", kPage);
+}
+
+static void handleStatus() {
+  char buf[192];
+  snprintf(buf, sizeof(buf),
+           "{\"fs\":\"%s\",\"q\":%d,\"fps\":%lu,\"len\":%lu,\"ok\":%s}",
+           kFs[gFsIdx].name, gQuality,
+           (unsigned long)gFps, (unsigned long)gLastLen,
+           camOK ? "true" : "false");
+  server.send(200, "application/json", buf);
+}
+
+static void handleJpg() {
+  if (!camOK) { server.send(503, "text/plain", "camera not initialized"); return; }
+  camera_fb_t *fb = grab();
+  if (!fb) { server.send(503, "text/plain", "grab timeout"); return; }
+  server.sendHeader("Content-Disposition", "inline; filename=cam.jpg");
+  server.send_P(200, "image/jpeg", (const char *)fb->buf, fb->len);
+  esp_camera_fb_return(fb);
+}
+
+static void handleSet() {
+  if (server.hasArg("fs")) {
+    int i = server.arg("fs").toInt();
+    if (i >= 0 && i < kFsCount) {
+      gFsIdx = (uint8_t)i;
+      sensor_t *s = esp_camera_sensor_get();
+      if (s) s->set_framesize(s, kFs[i].fs);
+      Serial.printf("[cmd] 分辨率 -> %s\n", kFs[i].name);
+    }
+  }
+  if (server.hasArg("q")) {
+    int q = server.arg("q").toInt();
+    if (q >= 0 && q <= 63) {
+      gQuality = (uint8_t)q;
+      sensor_t *s = esp_camera_sensor_get();
+      if (s) s->set_quality(s, q);
+      Serial.printf("[cmd] 质量 -> %d\n", q);
+    }
+  }
+  server.send(200, "text/plain", "ok");
+}
+
+#define PART_BOUNDARY "frame1234567890"
+static void handleStream() {
+  if (!camOK) { server.send(503, "text/plain", "camera not initialized"); return; }
+  WiFiClient client = server.client();
+  client.setNoDelay(true);
+  client.print("HTTP/1.1 200 OK\r\n");
+  client.print("Content-Type: multipart/x-mixed-replace; boundary=" PART_BOUNDARY "\r\n");
+  client.print("Cache-Control: no-cache\r\n");
+  client.print("Connection: keep-alive\r\n\r\n");
+
+  while (true) {
+    camera_fb_t *fb = grab();
+    if (!fb) {
+      Serial.println("[stream] 取帧超时，结束本连接");
+      break;
+    }
+    client.printf("--" PART_BOUNDARY "\r\nContent-Type: image/jpeg\r\nContent-Length: %u\r\n\r\n",
+                  (unsigned)fb->len);
+    client.write(fb->buf, fb->len);
+    client.print("\r\n");
+    esp_camera_fb_return(fb);
+    if (!client.connected()) break;
+    delay(1);
+  }
+  client.stop();
+}
+
+// ---------------------------------------------------------------------------
+// 串口命令
+// ---------------------------------------------------------------------------
+static void help() {
+  Serial.println("?         帮助");
+  Serial.println("i         重扫 SCCB 并读 chip id");
+  Serial.println("j         抓一帧并打印字节数");
+  Serial.println("f0..f6    切分辨率（0=320x240 … 6=2592x1944）");
+  Serial.println("q0..q63   JPEG 质量，数字越小越清晰");
+  Serial.println("r         重新初始化摄像头");
+}
+
+static void handleCmd(const String &cmd) {
+  if (cmd.length() == 0) return;
+  char c = cmd[0];
+  switch (c) {
+    case '?': help(); break;
+    case 'i': {
+      Serial.println("[cmd] 重新探测");
+      Wire.end();
+      probeChip(true);
+      Wire.end();
+      Wire.begin(PIN_SCCB_SDA, PIN_SCCB_SCL, 100000);
+      break;
+    }
+    case 'j': {
+      if (!camOK) { Serial.println("[cmd] 摄像头未初始化"); break; }
+      camera_fb_t *fb = grab();
+      if (!fb) Serial.println("[cmd] 取帧超时");
+      else {
+        Serial.printf("[cmd] 一帧 %ux%u %u 字节, format=%d\n",
+                      fb->width, fb->height, (unsigned)fb->len, (int)fb->format);
+        esp_camera_fb_return(fb);
+      }
+      break;
+    }
+    case 'f': {
+      int i = cmd.substring(1).toInt();
+      if (i >= 0 && i < kFsCount) {
+        gFsIdx = (uint8_t)i;
+        sensor_t *s = esp_camera_sensor_get();
+        if (s) s->set_framesize(s, kFs[i].fs);
+        Serial.printf("[cmd] 分辨率 -> %s\n", kFs[i].name);
+      } else {
+        Serial.println("[cmd] 档位范围 0..6");
+      }
+      break;
+    }
+    case 'q': {
+      int q = cmd.substring(1).toInt();
+      if (q >= 0 && q <= 63) {
+        gQuality = (uint8_t)q;
+        sensor_t *s = esp_camera_sensor_get();
+        if (s) s->set_quality(s, q);
+        Serial.printf("[cmd] 质量 -> %d\n", q);
+      }
+      break;
+    }
+    case 'r': {
+      Serial.println("[cmd] 重新初始化摄像头");
+      esp_camera_deinit();
+      camOK = camInit();
+      Serial.println(camOK ? "[cmd] 初始化成功" : "[cmd] 初始化失败");
+      break;
+    }
+    default:
+      Serial.printf("[cmd] 未知命令: %s（? 看帮助）\n", cmd.c_str());
+      break;
+  }
+}
+
+// ---------------------------------------------------------------------------
+void setup() {
+  Serial.begin(115200);
+  delay(400);
+
+  Serial.println();
+  Serial.println("======================================================");
+  Serial.println(" ATK-MC5640 (OV5640) x ESP32-S3-N16R8  bring-up");
+  Serial.println("======================================================");
+  Serial.printf("[1] chip=%s  cores=%d  cpu=%u MHz\n",
+                ESP.getChipModel(), ESP.getChipCores(), getCpuFrequencyMhz());
+  Serial.printf("    flash=%u MB  psram=%u MB (%s)\n",
+                (unsigned)(ESP.getFlashChipSize() / (1024 * 1024)),
+                (unsigned)(ESP.getPsramSize() / (1024 * 1024)),
+                psramFound() ? "found" : "NOT FOUND");
+
+  bool idOK = probeChip(true);
+  Wire.end();
+
+  if (!idOK) {
+    Serial.println();
+    Serial.println("[!] SCCB 自检未通过，不做 DVP 初始化。按顺序检查：");
+    Serial.println("    1) 模块 PWDN(pin17) 是否接 GND；接 3V3 等于关机");
+    Serial.println("    2) 模块 RESET(pin8) 是否接 3V3；接 GND 等于一直复位");
+    Serial.println("    3) SDA(12) / SCL(11) 是否接反");
+    Serial.println("    4) SDA、SCL 是否各有一个 4.7k 上拉到 3V3");
+    Serial.println("    5) 模块 VCC 是否真的量到 3.3 V");
+    Serial.println("    接线改好后输入 r 重新初始化，或按 RST 键重启。");
+    return;
+  }
+
+  Serial.println("[3] 初始化摄像头（DVP 8bit + JPEG）");
+  camOK = camInit();
+  if (!camOK) {
+    Serial.println("    DVP 通路未通，但 SCCB 正常 -> 先怀疑 D0-D7/PCLK/VSYNC/HREF 的顺序与接触");
+    return;
+  }
+
+  Serial.println("[4] 启动 softAP");
+  WiFi.mode(WIFI_AP);
+  WiFi.softAP(AP_SSID, AP_PASS);
+  IPAddress ip = WiFi.softAPIP();
+  Serial.printf("    SSID=%s  PASS=%s\n", AP_SSID, AP_PASS);
+  Serial.printf("    浏览器打开 http://%s/\n", ip.toString().c_str());
+
+  server.on("/",       handleRoot);
+  server.on("/status", handleStatus);
+  server.on("/jpg",    handleJpg);
+  server.on("/set",    handleSet);
+  server.on("/stream", handleStream);
+  server.begin();
+  Serial.println("[5] 就绪。串口输入 ? 看命令");
+  gStatMs = millis();
+}
+
+void loop() {
+  if (camOK) server.handleClient();
+
+  static String line;
+  while (Serial.available()) {
+    char c = (char)Serial.read();
+    if (c == '\r') continue;
+    if (c == '\n') {
+      handleCmd(line);
+      line = "";
+    } else if (line.length() < 32) {
+      line += c;
+    }
+  }
+
+  uint32_t now = millis();
+  if (now - gStatMs >= 1000) {
+    gFps = gFrameCnt;
+    gFrameCnt = 0;
+    gStatMs = now;
+  }
+}
