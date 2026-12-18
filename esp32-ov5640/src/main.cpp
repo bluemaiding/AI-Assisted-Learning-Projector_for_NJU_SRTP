@@ -20,6 +20,8 @@
 #include <Wire.h>
 #include <WiFi.h>
 #include <WebServer.h>
+#include <Preferences.h>
+#include <ESPmDNS.h>
 #include "esp_camera.h"
 #include "pins.h"
 
@@ -46,6 +48,7 @@ static const FsEntry kFs[] = {
 static const int kFsCount = (int)(sizeof(kFs) / sizeof(kFs[0]));
 
 static WebServer server(80);
+static Preferences prefs;
 static bool     camOK      = false;
 static uint8_t  gFsIdx     = 1;      // 默认 VGA
 static uint8_t  gQuality   = 12;
@@ -279,6 +282,8 @@ static void help() {
   Serial.println("f0..f6    切分辨率（0=320x240 … 6=2592x1944）");
   Serial.println("q0..q63   JPEG 质量，数字越小越清晰");
   Serial.println("r         重新初始化摄像头");
+  Serial.println("w SSID PW 配置家里/宿舍 WiFi（密码可含空格，SSID 不可），存进板子，掉电不丢");
+  Serial.println("c         清除已保存的 WiFi（AP 仍然可以连）");
 }
 
 static void handleCmd(const String &cmd) {
@@ -334,6 +339,34 @@ static void handleCmd(const String &cmd) {
       Serial.println(camOK ? "[cmd] 初始化成功" : "[cmd] 初始化失败");
       break;
     }
+    case 'w': {
+      int sp1 = cmd.indexOf(' ');
+      if (sp1 < 0) {
+        Serial.println("[cmd] 用法: w <SSID> <密码>   例如: w NJU-WLAN 12345678");
+        break;
+      }
+      int sp2 = cmd.indexOf(' ', sp1 + 1);
+      String ssid = (sp2 < 0) ? cmd.substring(sp1 + 1) : cmd.substring(sp1 + 1, sp2);
+      String pass = (sp2 < 0) ? String("") : cmd.substring(sp2 + 1);
+      ssid.trim();
+      pass.trim();
+      if (!ssid.length()) { Serial.println("[cmd] SSID 为空"); break; }
+      prefs.begin("wifi", false);
+      prefs.putString("ssid", ssid);
+      prefs.putString("pass", pass);
+      prefs.end();
+      Serial.printf("[cmd] 已保存 %s，正在连接…（AP 不会关，随时还能连回来）\n", ssid.c_str());
+      WiFi.begin(ssid.c_str(), pass.c_str());
+      break;
+    }
+    case 'c': {
+      prefs.begin("wifi", false);
+      prefs.clear();
+      prefs.end();
+      WiFi.disconnect(true);
+      Serial.println("[cmd] 已清除 WiFi 凭据。AP: OV5640-TEST 仍在");
+      break;
+    }
     default:
       Serial.printf("[cmd] 未知命令: %s（? 看帮助）\n", cmd.c_str());
       break;
@@ -350,7 +383,7 @@ void setup() {
   Serial.println(" ATK-MC5640 (OV5640) x ESP32-S3-N16R8  bring-up");
   Serial.println("======================================================");
   Serial.printf("[1] chip=%s  cores=%d  cpu=%u MHz\n",
-                ESP.getChipModel(), ESP.getChipCores(), getCpuFrequencyMhz());
+                ESP.getChipModel(), ESP.getChipCores(), (unsigned)getCpuFrequencyMhz());
   Serial.printf("    flash=%u MB  psram=%u MB (%s)\n",
                 (unsigned)(ESP.getFlashChipSize() / (1024 * 1024)),
                 (unsigned)(ESP.getPsramSize() / (1024 * 1024)),
@@ -378,12 +411,23 @@ void setup() {
     return;
   }
 
-  Serial.println("[4] 启动 softAP");
-  WiFi.mode(WIFI_AP);
+  Serial.println("[4] 网络（AP + STA 同时开，连不上路由器也不影响看图）");
+  prefs.begin("wifi", true);
+  String ssid = prefs.getString("ssid", "");
+  String pass = prefs.getString("pass", "");
+  prefs.end();
+
+  WiFi.mode(WIFI_AP_STA);
+  WiFi.setAutoReconnect(true);
   WiFi.softAP(AP_SSID, AP_PASS);
-  IPAddress ip = WiFi.softAPIP();
-  Serial.printf("    SSID=%s  PASS=%s\n", AP_SSID, AP_PASS);
-  Serial.printf("    浏览器打开 http://%s/\n", ip.toString().c_str());
+  Serial.printf("    AP  : %s / %s  ->  http://%s/\n",
+                AP_SSID, AP_PASS, WiFi.softAPIP().toString().c_str());
+  if (ssid.length()) {
+    Serial.printf("    STA : 连接 %s …\n", ssid.c_str());
+    WiFi.begin(ssid.c_str(), pass.c_str());
+  } else {
+    Serial.println("    STA : 未配置。串口输入  w <SSID> <密码>  配一次，写进板子，掉电不丢");
+  }
 
   server.on("/",       handleRoot);
   server.on("/status", handleStatus);
@@ -405,8 +449,28 @@ void loop() {
     if (c == '\n') {
       handleCmd(line);
       line = "";
-    } else if (line.length() < 32) {
+    } else if (line.length() < 96) {
       line += c;
+    }
+  }
+
+  // STA 状态变化：连上就打印一次 IP，并起 mDNS
+  static bool lastSta = false;
+  static bool mdnsUp  = false;
+  bool staNow = (WiFi.status() == WL_CONNECTED);
+  if (staNow != lastSta) {
+    lastSta = staNow;
+    if (staNow) {
+      String ip = WiFi.localIP().toString();
+      Serial.printf("[net] STA 已连上 %s  IP=%s\n", WiFi.SSID().c_str(), ip.c_str());
+      Serial.printf("[net] 电脑连同一个路由器，浏览器开 http://%s/  —— 这样不断网\n", ip.c_str());
+      if (!mdnsUp && MDNS.begin("ov5640")) {
+        MDNS.addService("http", "tcp", 80);
+        mdnsUp = true;
+        Serial.println("[net] 也可以用 http://ov5640.local/");
+      }
+    } else {
+      Serial.println("[net] STA 断开，将自动重连；AP 仍可用");
     }
   }
 
