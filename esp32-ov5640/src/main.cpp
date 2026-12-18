@@ -30,6 +30,15 @@
 #define SCCB_ADDR 0x3C
 
 // ---------------------------------------------------------------------------
+// 双口输出：板子有两个 Type-C
+//   Serial  = 原生 USB（USB-Serial-JTAG / CDC），VID 303A:1001
+//   Serial0 = UART0，经 CH340/CP210x 桥接，VID 1A86/10C4
+// 两个口同时打印，插哪个都能看；命令从两个口都能输入。
+// ---------------------------------------------------------------------------
+#define LOGF(...) do { Serial.printf(__VA_ARGS__); Serial0.printf(__VA_ARGS__); } while (0)
+#define LOGS(x)   do { Serial.println(x);           Serial0.println(x); } while (0)
+
+// ---------------------------------------------------------------------------
 // 分辨率档位表
 // ---------------------------------------------------------------------------
 struct FsEntry {
@@ -75,11 +84,11 @@ static void sccbScan() {
   for (uint8_t a = 0x08; a < 0x78; a++) {
     Wire.beginTransmission(a);
     if (Wire.endTransmission() == 0) {
-      Serial.printf("  [i2c] 发现设备 0x%02X\n", a);
+      LOGF("  [i2c] 发现设备 0x%02X\n", a);
       found++;
     }
   }
-  if (!found) Serial.println("  [i2c] 总线上没有任何设备应答");
+  if (!found) LOGS("  [i2c] 总线上没有任何设备应答");
 }
 
 // 返回 true 表示读到期望的 0x5640
@@ -88,7 +97,7 @@ static bool probeChip(bool verbose) {
   delay(20);
 
   if (verbose) {
-    Serial.println("[2] SCCB 扫描");
+    LOGS("[2] SCCB 扫描");
     sccbScan();
   }
 
@@ -96,16 +105,16 @@ static bool probeChip(bool verbose) {
   bool ok1 = sccbRead(0x300A, hi);
   bool ok2 = sccbRead(0x300B, lo);
   if (!ok1 || !ok2) {
-    Serial.println("  [sccb] 读 0x300A/0x300B 无应答 -> 芯片未上电 / 上拉缺失 / SDA SCL 接反");
+    LOGS("  [sccb] 读 0x300A/0x300B 无应答 -> 芯片未上电 / 上拉缺失 / SDA SCL 接反");
     return false;
   }
 
-  Serial.printf("  chip id = 0x%02X%02X（期望 0x5640）\n", hi, lo);
+  LOGF("  chip id = 0x%02X%02X（期望 0x5640）\n", hi, lo);
   if (hi != 0x56 || lo != 0x40) {
-    Serial.println("  [sccb] 有应答但 ID 不符 -> 不是 OV5640，或数据线/D0-D7 之外有误");
+    LOGS("  [sccb] 有应答但 ID 不符 -> 不是 OV5640，或数据线/D0-D7 之外有误");
     return false;
   }
-  Serial.println("  [sccb] OK");
+  LOGS("  [sccb] OK");
   return true;
 }
 
@@ -140,15 +149,15 @@ static bool camInit() {
 
   esp_err_t err = esp_camera_init(&cfg);
   if (err != ESP_OK) {
-    Serial.printf("  [cam] esp_camera_init 失败，错误码 0x%X\n", err);
-    Serial.println("        ESP_ERR_NOT_FOUND(0x105) = 传感器无应答");
-    Serial.println("        ESP_ERR_NO_MEM(0x101)    = 帧缓存分配失败，PSRAM 没开？");
-    Serial.println("        ESP_ERR_INVALID_STATE    = 引脚冲突");
+    LOGF("  [cam] esp_camera_init 失败，错误码 0x%X\n", err);
+    LOGS("        ESP_ERR_NOT_FOUND(0x105) = 传感器无应答");
+    LOGS("        ESP_ERR_NO_MEM(0x101)    = 帧缓存分配失败，PSRAM 没开？");
+    LOGS("        ESP_ERR_INVALID_STATE    = 引脚冲突");
     return false;
   }
 
   sensor_t *s = esp_camera_sensor_get();
-  if (s) Serial.printf("  [cam] sensor PID=0x%04X\n", s->id.PID);
+  if (s) LOGF("  [cam] sensor PID=0x%04X\n", s->id.PID);
   return true;
 }
 
@@ -230,7 +239,7 @@ static void handleSet() {
       gFsIdx = (uint8_t)i;
       sensor_t *s = esp_camera_sensor_get();
       if (s) s->set_framesize(s, kFs[i].fs);
-      Serial.printf("[cmd] 分辨率 -> %s\n", kFs[i].name);
+      LOGF("[cmd] 分辨率 -> %s\n", kFs[i].name);
     }
   }
   if (server.hasArg("q")) {
@@ -239,7 +248,7 @@ static void handleSet() {
       gQuality = (uint8_t)q;
       sensor_t *s = esp_camera_sensor_get();
       if (s) s->set_quality(s, q);
-      Serial.printf("[cmd] 质量 -> %d\n", q);
+      LOGF("[cmd] 质量 -> %d\n", q);
     }
   }
   server.send(200, "text/plain", "ok");
@@ -258,7 +267,7 @@ static void handleStream() {
   while (true) {
     camera_fb_t *fb = grab();
     if (!fb) {
-      Serial.println("[stream] 取帧超时，结束本连接");
+      LOGS("[stream] 取帧超时，结束本连接");
       break;
     }
     client.printf("--" PART_BOUNDARY "\r\nContent-Type: image/jpeg\r\nContent-Length: %u\r\n\r\n",
@@ -276,14 +285,14 @@ static void handleStream() {
 // 串口命令
 // ---------------------------------------------------------------------------
 static void help() {
-  Serial.println("?         帮助");
-  Serial.println("i         重扫 SCCB 并读 chip id");
-  Serial.println("j         抓一帧并打印字节数");
-  Serial.println("f0..f6    切分辨率（0=320x240 … 6=2592x1944）");
-  Serial.println("q0..q63   JPEG 质量，数字越小越清晰");
-  Serial.println("r         重新初始化摄像头");
-  Serial.println("w SSID PW 配置家里/宿舍 WiFi（密码可含空格，SSID 不可），存进板子，掉电不丢");
-  Serial.println("c         清除已保存的 WiFi（AP 仍然可以连）");
+  LOGS("?         帮助");
+  LOGS("i         重扫 SCCB 并读 chip id");
+  LOGS("j         抓一帧并打印字节数");
+  LOGS("f0..f6    切分辨率（0=320x240 … 6=2592x1944）");
+  LOGS("q0..q63   JPEG 质量，数字越小越清晰");
+  LOGS("r         重新初始化摄像头");
+  LOGS("w SSID PW 配置家里/宿舍 WiFi（密码可含空格，SSID 不可），存进板子，掉电不丢");
+  LOGS("c         清除已保存的 WiFi（AP 仍然可以连）");
 }
 
 static void handleCmd(const String &cmd) {
@@ -292,7 +301,7 @@ static void handleCmd(const String &cmd) {
   switch (c) {
     case '?': help(); break;
     case 'i': {
-      Serial.println("[cmd] 重新探测");
+      LOGS("[cmd] 重新探测");
       Wire.end();
       probeChip(true);
       Wire.end();
@@ -300,11 +309,11 @@ static void handleCmd(const String &cmd) {
       break;
     }
     case 'j': {
-      if (!camOK) { Serial.println("[cmd] 摄像头未初始化"); break; }
+      if (!camOK) { LOGS("[cmd] 摄像头未初始化"); break; }
       camera_fb_t *fb = grab();
-      if (!fb) Serial.println("[cmd] 取帧超时");
+      if (!fb) LOGS("[cmd] 取帧超时");
       else {
-        Serial.printf("[cmd] 一帧 %ux%u %u 字节, format=%d\n",
+        LOGF("[cmd] 一帧 %ux%u %u 字节, format=%d\n",
                       fb->width, fb->height, (unsigned)fb->len, (int)fb->format);
         esp_camera_fb_return(fb);
       }
@@ -316,9 +325,9 @@ static void handleCmd(const String &cmd) {
         gFsIdx = (uint8_t)i;
         sensor_t *s = esp_camera_sensor_get();
         if (s) s->set_framesize(s, kFs[i].fs);
-        Serial.printf("[cmd] 分辨率 -> %s\n", kFs[i].name);
+        LOGF("[cmd] 分辨率 -> %s\n", kFs[i].name);
       } else {
-        Serial.println("[cmd] 档位范围 0..6");
+        LOGS("[cmd] 档位范围 0..6");
       }
       break;
     }
@@ -328,21 +337,21 @@ static void handleCmd(const String &cmd) {
         gQuality = (uint8_t)q;
         sensor_t *s = esp_camera_sensor_get();
         if (s) s->set_quality(s, q);
-        Serial.printf("[cmd] 质量 -> %d\n", q);
+        LOGF("[cmd] 质量 -> %d\n", q);
       }
       break;
     }
     case 'r': {
-      Serial.println("[cmd] 重新初始化摄像头");
+      LOGS("[cmd] 重新初始化摄像头");
       esp_camera_deinit();
       camOK = camInit();
-      Serial.println(camOK ? "[cmd] 初始化成功" : "[cmd] 初始化失败");
+      LOGS(camOK ? "[cmd] 初始化成功" : "[cmd] 初始化失败");
       break;
     }
     case 'w': {
       int sp1 = cmd.indexOf(' ');
       if (sp1 < 0) {
-        Serial.println("[cmd] 用法: w <SSID> <密码>   例如: w NJU-WLAN 12345678");
+        LOGS("[cmd] 用法: w <SSID> <密码>   例如: w NJU-WLAN 12345678");
         break;
       }
       int sp2 = cmd.indexOf(' ', sp1 + 1);
@@ -350,12 +359,12 @@ static void handleCmd(const String &cmd) {
       String pass = (sp2 < 0) ? String("") : cmd.substring(sp2 + 1);
       ssid.trim();
       pass.trim();
-      if (!ssid.length()) { Serial.println("[cmd] SSID 为空"); break; }
+      if (!ssid.length()) { LOGS("[cmd] SSID 为空"); break; }
       prefs.begin("wifi", false);
       prefs.putString("ssid", ssid);
       prefs.putString("pass", pass);
       prefs.end();
-      Serial.printf("[cmd] 已保存 %s，正在连接…（AP 不会关，随时还能连回来）\n", ssid.c_str());
+      LOGF("[cmd] 已保存 %s，正在连接…（AP 不会关，随时还能连回来）\n", ssid.c_str());
       WiFi.begin(ssid.c_str(), pass.c_str());
       break;
     }
@@ -364,27 +373,39 @@ static void handleCmd(const String &cmd) {
       prefs.clear();
       prefs.end();
       WiFi.disconnect(true);
-      Serial.println("[cmd] 已清除 WiFi 凭据。AP: OV5640-TEST 仍在");
+      LOGS("[cmd] 已清除 WiFi 凭据。AP: OV5640-TEST 仍在");
       break;
     }
     default:
-      Serial.printf("[cmd] 未知命令: %s（? 看帮助）\n", cmd.c_str());
+      LOGF("[cmd] 未知命令: %s（? 看帮助）\n", cmd.c_str());
       break;
+  }
+}
+
+static void feedChar(char c) {
+  static String line;
+  if (c == '\r') return;
+  if (c == '\n') {
+    handleCmd(line);
+    line = "";
+  } else if (line.length() < 96) {
+    line += c;
   }
 }
 
 // ---------------------------------------------------------------------------
 void setup() {
-  Serial.begin(115200);
+  Serial.begin(115200);    // 原生 USB（CDC on boot）
+  Serial0.begin(115200);   // UART0 -> CH340
   delay(400);
 
-  Serial.println();
-  Serial.println("======================================================");
-  Serial.println(" ATK-MC5640 (OV5640) x ESP32-S3-N16R8  bring-up");
-  Serial.println("======================================================");
-  Serial.printf("[1] chip=%s  cores=%d  cpu=%u MHz\n",
+  LOGS();
+  LOGS("======================================================");
+  LOGS(" ATK-MC5640 (OV5640) x ESP32-S3-N16R8  bring-up");
+  LOGS("======================================================");
+  LOGF("[1] chip=%s  cores=%d  cpu=%u MHz\n",
                 ESP.getChipModel(), ESP.getChipCores(), (unsigned)getCpuFrequencyMhz());
-  Serial.printf("    flash=%u MB  psram=%u MB (%s)\n",
+  LOGF("    flash=%u MB  psram=%u MB (%s)\n",
                 (unsigned)(ESP.getFlashChipSize() / (1024 * 1024)),
                 (unsigned)(ESP.getPsramSize() / (1024 * 1024)),
                 psramFound() ? "found" : "NOT FOUND");
@@ -393,25 +414,25 @@ void setup() {
   Wire.end();
 
   if (!idOK) {
-    Serial.println();
-    Serial.println("[!] SCCB 自检未通过，不做 DVP 初始化。按顺序检查：");
-    Serial.println("    1) 模块 PWDN(pin17) 是否接 GND；接 3V3 等于关机");
-    Serial.println("    2) 模块 RESET(pin8) 是否接 3V3；接 GND 等于一直复位");
-    Serial.println("    3) SDA(12) / SCL(11) 是否接反");
-    Serial.println("    4) SDA、SCL 是否各有一个 4.7k 上拉到 3V3");
-    Serial.println("    5) 模块 VCC 是否真的量到 3.3 V");
-    Serial.println("    接线改好后输入 r 重新初始化，或按 RST 键重启。");
+    LOGS();
+    LOGS("[!] SCCB 自检未通过，不做 DVP 初始化。按顺序检查：");
+    LOGS("    1) 模块 PWDN(pin17) 是否接 GND；接 3V3 等于关机");
+    LOGS("    2) 模块 RESET(pin8) 是否接 3V3；接 GND 等于一直复位");
+    LOGS("    3) SDA(12) / SCL(11) 是否接反");
+    LOGS("    4) SDA、SCL 是否各有一个 4.7k 上拉到 3V3");
+    LOGS("    5) 模块 VCC 是否真的量到 3.3 V");
+    LOGS("    接线改好后输入 r 重新初始化，或按 RST 键重启。");
     return;
   }
 
-  Serial.println("[3] 初始化摄像头（DVP 8bit + JPEG）");
+  LOGS("[3] 初始化摄像头（DVP 8bit + JPEG）");
   camOK = camInit();
   if (!camOK) {
-    Serial.println("    DVP 通路未通，但 SCCB 正常 -> 先怀疑 D0-D7/PCLK/VSYNC/HREF 的顺序与接触");
+    LOGS("    DVP 通路未通，但 SCCB 正常 -> 先怀疑 D0-D7/PCLK/VSYNC/HREF 的顺序与接触");
     return;
   }
 
-  Serial.println("[4] 网络（AP + STA 同时开，连不上路由器也不影响看图）");
+  LOGS("[4] 网络（AP + STA 同时开，连不上路由器也不影响看图）");
   prefs.begin("wifi", true);
   String ssid = prefs.getString("ssid", "");
   String pass = prefs.getString("pass", "");
@@ -420,13 +441,13 @@ void setup() {
   WiFi.mode(WIFI_AP_STA);
   WiFi.setAutoReconnect(true);
   WiFi.softAP(AP_SSID, AP_PASS);
-  Serial.printf("    AP  : %s / %s  ->  http://%s/\n",
+  LOGF("    AP  : %s / %s  ->  http://%s/\n",
                 AP_SSID, AP_PASS, WiFi.softAPIP().toString().c_str());
   if (ssid.length()) {
-    Serial.printf("    STA : 连接 %s …\n", ssid.c_str());
+    LOGF("    STA : 连接 %s …\n", ssid.c_str());
     WiFi.begin(ssid.c_str(), pass.c_str());
   } else {
-    Serial.println("    STA : 未配置。串口输入  w <SSID> <密码>  配一次，写进板子，掉电不丢");
+    LOGS("    STA : 未配置。串口输入  w <SSID> <密码>  配一次，写进板子，掉电不丢");
   }
 
   server.on("/",       handleRoot);
@@ -435,24 +456,15 @@ void setup() {
   server.on("/set",    handleSet);
   server.on("/stream", handleStream);
   server.begin();
-  Serial.println("[5] 就绪。串口输入 ? 看命令");
+  LOGS("[5] 就绪。串口输入 ? 看命令");
   gStatMs = millis();
 }
 
 void loop() {
   if (camOK) server.handleClient();
 
-  static String line;
-  while (Serial.available()) {
-    char c = (char)Serial.read();
-    if (c == '\r') continue;
-    if (c == '\n') {
-      handleCmd(line);
-      line = "";
-    } else if (line.length() < 96) {
-      line += c;
-    }
-  }
+  while (Serial.available())  feedChar((char)Serial.read());
+  while (Serial0.available()) feedChar((char)Serial0.read());
 
   // STA 状态变化：连上就打印一次 IP，并起 mDNS
   static bool lastSta = false;
@@ -462,15 +474,15 @@ void loop() {
     lastSta = staNow;
     if (staNow) {
       String ip = WiFi.localIP().toString();
-      Serial.printf("[net] STA 已连上 %s  IP=%s\n", WiFi.SSID().c_str(), ip.c_str());
-      Serial.printf("[net] 电脑连同一个路由器，浏览器开 http://%s/  —— 这样不断网\n", ip.c_str());
+      LOGF("[net] STA 已连上 %s  IP=%s\n", WiFi.SSID().c_str(), ip.c_str());
+      LOGF("[net] 电脑连同一个路由器，浏览器开 http://%s/  —— 这样不断网\n", ip.c_str());
       if (!mdnsUp && MDNS.begin("ov5640")) {
         MDNS.addService("http", "tcp", 80);
         mdnsUp = true;
-        Serial.println("[net] 也可以用 http://ov5640.local/");
+        LOGS("[net] 也可以用 http://ov5640.local/");
       }
     } else {
-      Serial.println("[net] STA 断开，将自动重连；AP 仍可用");
+      LOGS("[net] STA 断开，将自动重连；AP 仍可用");
     }
   }
 

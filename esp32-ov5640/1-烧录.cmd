@@ -13,31 +13,35 @@ if errorlevel 1 (
   exit /b 1
 )
 
+set /a TRY=0
+
+:detect
 echo ===================== 串口 =====================
 "%PY%" port.py list
 set "PORT="
 for /f "delims=" %%p in ('"%PY%" port.py pick 2^>nul') do set "PORT=%%p"
+if defined PORT goto compile
 
-if not defined PORT goto askport
+set /a TRY+=1
+if %TRY% GEQ 3 goto giveup
 echo.
-echo 自动选定端口: %PORT%
+echo 没自动认出来。板子上有两个 Type-C，插哪个都行
+echo   原生 USB 口  -> VID 303A:1001
+echo   CH340 串口口 -> VID 1A86:7523
+echo 前提是这根线能传数据，不是纯充电线。
+set /p PORT=请输入 COM 号（例如 COM11），直接回车=重新扫描:
+if not defined PORT goto detect
 goto compile
 
-:askport
+:giveup
 echo.
-echo 自动选择失败（没有串口或有多个候选）。
-echo 提示：只插开发板那根线；板子上有两个 Type-C，请插标 COM/UART 的那个。
-set /p PORT=请手工输入 COM 号（例如 COM5，直接回车退出）:
-if not defined PORT goto noport
-goto compile
-
-:noport
-echo 已退出。
+echo 连续 3 次没拿到端口，退出。先跑 0-查串口.cmd 看 Windows 认到了什么。
 pause
 exit /b 1
 
 :compile
 echo.
+echo 选定端口: %PORT%
 echo ===================== 编译 =====================
 call pio run -e esp32s3_n16r8
 if errorlevel 1 (
@@ -62,11 +66,9 @@ if errorlevel 1 (
 
 echo.
 echo =====================================================
-echo  烧录完成。接下来：
-echo   1. 双击 2-看串口.cmd 看启动日志
-echo   2. 日志出现 chip id = 0x5640 说明 SCCB 通了
-echo   3. 手机/电脑连 WiFi: OV5640-TEST / 12345678
-echo   4. 浏览器打开 http://192.168.4.1/
+echo  烧录完成。判定标准只有一个：上方出现 SUCCESS。
+echo  下面按任意键只是关掉这个黑窗口，不会撤销烧录，
+echo  也不影响板子里已经写好的程序。
 echo =====================================================
 pause
 endlocal & exit /b 0

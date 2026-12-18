@@ -22,7 +22,8 @@ if not defined PORT (
 
 echo.
 echo 打开 %PORT% @115200。按 Ctrl+C 退出监视。
-echo 提示：如需烧录，先按 Ctrl+C 释放串口，否则烧录会报端口占用。
+echo 说明：烧录前必须先 Ctrl+C 释放串口，否则烧录会报端口占用。
+echo       若板子复位，串口可能重新枚举导致本窗口自己退出，重开即可，不是固件坏了。
 echo.
 call pio device monitor --port %PORT% --baud 115200
 pause
