@@ -66,6 +66,22 @@ static uint32_t gFps       = 0;
 static uint32_t gStatMs    = 0;
 static size_t   gLastLen   = 0;
 
+// 分辨率与单帧质量存 NVS，重启后保持上次的选择
+static void saveCamCfg() {
+  prefs.begin("cam", false);
+  prefs.putUChar("fs", gFsIdx);
+  prefs.putUChar("q", gQuality);
+  prefs.end();
+}
+static void loadCamCfg() {
+  prefs.begin("cam", true);
+  uint8_t fs = prefs.getUChar("fs", 255);
+  uint8_t q  = prefs.getUChar("q", 255);
+  prefs.end();
+  if (fs < kFsCount) gFsIdx = fs;
+  if (q <= 63) gQuality = q;
+}
+
 // ---------------------------------------------------------------------------
 // SCCB：16 位寄存器地址
 // ---------------------------------------------------------------------------
@@ -201,21 +217,34 @@ a{color:#6cf}code{color:#9f9}</style></head><body>
 <a href="/status">/status</a></p>
 <script>
 const N=["320x240","640x480","800x600","1024x768","1280x720","1920x1080","2592x1944"];
-const b=document.getElementById('btns');
+const b=document.getElementById('btns'), v=document.getElementById('v');
 N.forEach((n,i)=>{const x=document.createElement('button');
  x.textContent=i+" "+n; x.onclick=()=>setFs(i); b.appendChild(x);});
 b.appendChild(document.createElement('br'));
 [30,20,12,8,4].forEach(q=>{const x=document.createElement('button');
  x.textContent="q"+q; x.onclick=()=>setQ(q); b.appendChild(x);});
-function setFs(i){location.hash="";fetch('/set?fs='+i).then(()=>{
- document.getElementById('v').src='/stream?t='+Date.now();});}
-function setQ(q){fetch('/set?q='+q);}
-function upd(){fetch('/status').then(r=>r.json()).then(j=>{
+b.appendChild(document.createElement('br'));
+const L=document.createElement('span'); L.textContent="流："; b.appendChild(L);
+[30,22,16,10].forEach(q=>{const x=document.createElement('button');
+ x.textContent="q"+q; x.onclick=()=>cmd('/set?sq='+q,400); b.appendChild(x);});
+b.appendChild(document.createElement('span')).textContent=" ";
+[8,12,20].forEach(f=>{const x=document.createElement('button');
+ x.textContent=f+"fps"; x.onclick=()=>cmd('/set?fps='+f,400); b.appendChild(x);});
+// 板子同一时刻只服务一路连接，推流时 HTTP 请求发不进去，
+// 所以所有改参数的按钮都先断开流，改完再重连。
+var st=false;
+function stop(){ st=false; v.removeAttribute('src'); v.src='data:,'; }
+function start(){ st=true; v.src='/stream?t='+Date.now(); }
+function cmd(url,wait){ stop(); fetch(url).then(()=>setTimeout(start,wait)).catch(()=>setTimeout(start,wait)); }
+function setFs(i){ cmd('/set?fs='+i,2200); }
+function setQ(q){ cmd('/set?q='+q,400); }
+function upd(){ if(st) return; fetch('/status').then(r=>r.json()).then(j=>{
  document.getElementById('fs').textContent=j.fs;
  document.getElementById('q').textContent=j.q;
  document.getElementById('fps').textContent=j.fps;
- document.getElementById('len').textContent=j.len;});}
-setInterval(upd,1000); upd();
+ document.getElementById('len').textContent=j.len;}).catch(()=>{});}
+setInterval(upd,2000); upd();
+window.addEventListener('load',()=>setTimeout(start,600));
 </script></body></html>)RAW";
 
 static void handleRoot() {
@@ -242,12 +271,15 @@ static void handleJpg() {
 }
 
 static int gPendingFs = -1;   // 待重建的分辨率档位；deinit/init 放到 loop 里做
+static uint8_t  gStreamQ   = 22;   // 流专用 JPEG 质量（比单帧更钝，换流畅）
+static uint16_t gStreamFps = 12;   // 流帧率上限
 
 static void handleSet() {
   if (server.hasArg("fs")) {
     int i = server.arg("fs").toInt();
     if (i >= 0 && i < kFsCount && i != (int)gFsIdx) {
       gFsIdx = (uint8_t)i;
+      saveCamCfg();
       // 重建帧缓存耗时约 1~2 s，不能在本请求里同步做，否则浏览器那边先超时
       gPendingFs = i;
       LOGF("[cmd] 分辨率 -> %s，稍后重建帧缓存…\n", kFs[i].name);
@@ -259,37 +291,74 @@ static void handleSet() {
       gQuality = (uint8_t)q;
       sensor_t *s = esp_camera_sensor_get();
       if (s) s->set_quality(s, q);
+      saveCamCfg();
       LOGF("[cmd] 质量 -> %d\n", q);
+    }
+  }
+  if (server.hasArg("sq")) {
+    int q = server.arg("sq").toInt();
+    if (q >= 0 && q <= 63) {
+      gStreamQ = (uint8_t)q;
+      LOGF("[cmd] 流质量 -> %d（下次开流生效）\n", q);
+    }
+  }
+  if (server.hasArg("fps")) {
+    int f = server.arg("fps").toInt();
+    if (f >= 1 && f <= 30) {
+      gStreamFps = (uint16_t)f;
+      LOGF("[cmd] 流帧率上限 -> %d\n", f);
     }
   }
   server.send(200, "text/plain", "ok");
 }
 
 #define PART_BOUNDARY "frame1234567890"
+static bool gStreamBusy = false;      // 同一时刻只服务一路流，第二路直接 503
+
 static void handleStream() {
   if (!camOK) { server.send(503, "text/plain", "camera not initialized"); return; }
+  if (gStreamBusy) {
+    server.send(503, "text/plain", "another stream is running; close the other tab");
+    LOGS("[stream] 拒绝第二路连接（同时只服务一路）");
+    return;
+  }
   WiFiClient client = server.client();
+  gStreamBusy = true;
   client.setNoDelay(true);
+  client.setTimeout(2);               // 写超时 2 s，避免客户端断掉后卡死在这里
+
+  // 流用较钝的质量，单帧 /jpg 仍用 gQuality，保证存证据时清晰
+  sensor_t *s0 = esp_camera_sensor_get();
+  if (s0) s0->set_quality(s0, gStreamQ);
+
   client.print("HTTP/1.1 200 OK\r\n");
   client.print("Content-Type: multipart/x-mixed-replace; boundary=" PART_BOUNDARY "\r\n");
   client.print("Cache-Control: no-cache\r\n");
   client.print("Connection: keep-alive\r\n\r\n");
 
-  while (true) {
+  uint32_t lastMs = 0, sent = 0, t0 = millis();
+  while (client.connected()) {
+    if (millis() - lastMs < 1000u / gStreamFps) { delay(1); continue; }
+    lastMs = millis();
     camera_fb_t *fb = grab();
-    if (!fb) {
-      LOGS("[stream] 取帧超时，结束本连接");
-      break;
-    }
-    client.printf("--" PART_BOUNDARY "\r\nContent-Type: image/jpeg\r\nContent-Length: %u\r\n\r\n",
-                  (unsigned)fb->len);
-    client.write(fb->buf, fb->len);
-    client.print("\r\n");
+    if (!fb) { LOGS("[stream] 取帧超时，结束本连接"); break; }
+    char hdr[96];
+    int n = snprintf(hdr, sizeof(hdr),
+                     "--" PART_BOUNDARY "\r\nContent-Type: image/jpeg\r\nContent-Length: %u\r\n\r\n",
+                     (unsigned)fb->len);
+    bool ok = (client.write((const uint8_t *)hdr, n) == (size_t)n)
+           && (client.write(fb->buf, fb->len) == fb->len)
+           && (client.write((const uint8_t *)"\r\n", 2) == 2);
     esp_camera_fb_return(fb);
-    if (!client.connected()) break;
-    delay(1);
+    if (!ok) { LOGS("[stream] 写失败/超时，结束本连接"); break; }
+    sent++;
   }
+  uint32_t dur = millis() - t0;
+  LOGF("[stream] 结束：%u 帧 / %u ms（%.1f fps）\n", (unsigned)sent, (unsigned)dur,
+       dur ? sent * 1000.0 / dur : 0.0);
+  if (s0) s0->set_quality(s0, gQuality);   // 还原单帧质量
   client.stop();
+  gStreamBusy = false;
 }
 
 // ---------------------------------------------------------------------------
@@ -340,6 +409,7 @@ static void handleCmd(const String &cmd) {
       if (i < 0 || i >= kFsCount) { LOGS("[cmd] 档位范围 0..6"); break; }
       if (i == gFsIdx) { LOGF("[cmd] 已是 %s\n", kFs[i].name); break; }
       gFsIdx = (uint8_t)i;
+      saveCamCfg();
       // 关键：fb 缓冲是在 esp_camera_init() 里按当时的分辨率分配的，
       // 只调 set_framesize() 不重建缓冲，大分辨率会持续 FB-OVF（数据写不进缓冲）。
       LOGF("[cmd] 分辨率 -> %s，重建帧缓存…\n", kFs[i].name);
@@ -354,6 +424,7 @@ static void handleCmd(const String &cmd) {
         gQuality = (uint8_t)q;
         sensor_t *s = esp_camera_sensor_get();
         if (s) s->set_quality(s, q);
+        saveCamCfg();
         LOGF("[cmd] 质量 -> %d\n", q);
       }
       break;
@@ -502,6 +573,7 @@ void setup() {
   Serial.begin(115200);    // 原生 USB（CDC on boot）
   Serial0.begin(115200);   // UART0 -> CH340
   delay(400);
+  loadCamCfg();            // 恢复上次的分辨率/质量
 
   LOGS();
   LOGS("======================================================");
