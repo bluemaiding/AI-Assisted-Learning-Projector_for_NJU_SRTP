@@ -291,8 +291,9 @@ static void help() {
   LOGS("f0..f6    切分辨率（0=320x240 … 6=2592x1944）");
   LOGS("q0..q63   JPEG 质量，数字越小越清晰");
   LOGS("r         重新初始化摄像头");
-  LOGS("w SSID PW 配置家里/宿舍 WiFi（密码可含空格，SSID 不可），存进板子，掉电不丢");
+  LOGS("w SSID PW 连接路由器/手机热点（以最后一个空格分隔，SSID 可含空格），存进板子，掉电不丢");
   LOGS("c         清除已保存的 WiFi（AP 仍然可以连）");
+  LOGS("s         扫描周围 2.4 GHz AP，看热点到底可不可见");
 }
 
 static void handleCmd(const String &cmd) {
@@ -321,14 +322,15 @@ static void handleCmd(const String &cmd) {
     }
     case 'f': {
       int i = cmd.substring(1).toInt();
-      if (i >= 0 && i < kFsCount) {
-        gFsIdx = (uint8_t)i;
-        sensor_t *s = esp_camera_sensor_get();
-        if (s) s->set_framesize(s, kFs[i].fs);
-        LOGF("[cmd] 分辨率 -> %s\n", kFs[i].name);
-      } else {
-        LOGS("[cmd] 档位范围 0..6");
-      }
+      if (i < 0 || i >= kFsCount) { LOGS("[cmd] 档位范围 0..6"); break; }
+      if (i == gFsIdx) { LOGF("[cmd] 已是 %s\n", kFs[i].name); break; }
+      gFsIdx = (uint8_t)i;
+      // 关键：fb 缓冲是在 esp_camera_init() 里按当时的分辨率分配的，
+      // 只调 set_framesize() 不重建缓冲，大分辨率会持续 FB-OVF（数据写不进缓冲）。
+      LOGF("[cmd] 分辨率 -> %s，重建帧缓存…\n", kFs[i].name);
+      esp_camera_deinit();
+      camOK = camInit();
+      LOGS(camOK ? "[cmd] 重建成功" : "[cmd] 重建失败");
       break;
     }
     case 'q': {
@@ -349,14 +351,17 @@ static void handleCmd(const String &cmd) {
       break;
     }
     case 'w': {
-      int sp1 = cmd.indexOf(' ');
-      if (sp1 < 0) {
+      // 以最后一个空格分隔 SSID 与密码：手机热点的 SSID 常带空格（如 "Redmi Note13"），
+      // 按第一个空格切会把 SSID 截断。密码含空格的情况极少，这里取不到。
+      String rest = cmd.substring(1);
+      rest.trim();
+      int sp = rest.lastIndexOf(' ');
+      if (!rest.length()) {
         LOGS("[cmd] 用法: w <SSID> <密码>   例如: w NJU-WLAN 12345678");
         break;
       }
-      int sp2 = cmd.indexOf(' ', sp1 + 1);
-      String ssid = (sp2 < 0) ? cmd.substring(sp1 + 1) : cmd.substring(sp1 + 1, sp2);
-      String pass = (sp2 < 0) ? String("") : cmd.substring(sp2 + 1);
+      String ssid = (sp < 0) ? rest : rest.substring(0, sp);
+      String pass = (sp < 0) ? String("") : rest.substring(sp + 1);
       ssid.trim();
       pass.trim();
       if (!ssid.length()) { LOGS("[cmd] SSID 为空"); break; }
@@ -365,7 +370,24 @@ static void handleCmd(const String &cmd) {
       prefs.putString("pass", pass);
       prefs.end();
       LOGF("[cmd] 已保存 %s，正在连接…（AP 不会关，随时还能连回来）\n", ssid.c_str());
+      // 若上一次还在 connecting，直接 begin 会被驱动拒绝（sta is connecting, cannot set config）
+      WiFi.disconnect(true);
+      delay(200);
       WiFi.begin(ssid.c_str(), pass.c_str());
+      break;
+    }
+    case 's': {
+      LOGS("[cmd] 扫描周围 AP（2.4 GHz，约 3 秒；扫描期间 AP 会短暂中断）");
+      int n = WiFi.scanNetworks();
+      if (n < 0) { LOGF("  扫描被拒绝，code=%d（STA 正在连接时驱动不允许扫描）\n", n); break; }
+      if (n == 0) { LOGS("  一个都没扫到"); break; }
+      for (int i = 0; i < n; i++) {
+        LOGF("  %-24s RSSI %4d  ch%2d  %s\n",
+             WiFi.SSID(i).c_str(), (int)WiFi.RSSI(i), (int)WiFi.channel(i),
+             WiFi.encryptionType(i) == WIFI_AUTH_OPEN ? "open" : "加密");
+      }
+      LOGS("  注意：这里只列 2.4 GHz。手机热点若是 5 GHz 频段，本板根本看不到。");
+      WiFi.scanDelete();
       break;
     }
     case 'c': {
