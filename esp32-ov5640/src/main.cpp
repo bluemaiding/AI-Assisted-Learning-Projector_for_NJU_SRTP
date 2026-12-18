@@ -157,7 +157,16 @@ static bool camInit() {
   }
 
   sensor_t *s = esp_camera_sensor_get();
-  if (s) LOGF("  [cam] sensor PID=0x%04X\n", s->id.PID);
+  if (s) {
+    LOGF("  [cam] sensor PID=0x%04X\n", s->id.PID);
+    // 实测本模块出图左右镜像（仪器外壳上的字是反的），默认翻转水平方向
+    prefs.begin("cam", true);
+    int hm = prefs.getInt("hmir", 1);
+    int vf = prefs.getInt("vfl", 0);
+    prefs.end();
+    s->set_hmirror(s, hm);
+    s->set_vflip(s, vf);
+  }
   return true;
 }
 
@@ -232,14 +241,16 @@ static void handleJpg() {
   esp_camera_fb_return(fb);
 }
 
+static int gPendingFs = -1;   // 待重建的分辨率档位；deinit/init 放到 loop 里做
+
 static void handleSet() {
   if (server.hasArg("fs")) {
     int i = server.arg("fs").toInt();
-    if (i >= 0 && i < kFsCount) {
+    if (i >= 0 && i < kFsCount && i != (int)gFsIdx) {
       gFsIdx = (uint8_t)i;
-      sensor_t *s = esp_camera_sensor_get();
-      if (s) s->set_framesize(s, kFs[i].fs);
-      LOGF("[cmd] 分辨率 -> %s\n", kFs[i].name);
+      // 重建帧缓存耗时约 1~2 s，不能在本请求里同步做，否则浏览器那边先超时
+      gPendingFs = i;
+      LOGF("[cmd] 分辨率 -> %s，稍后重建帧缓存…\n", kFs[i].name);
     }
   }
   if (server.hasArg("q")) {
@@ -294,6 +305,10 @@ static void help() {
   LOGS("w SSID PW 连接路由器/手机热点（以最后一个空格分隔，SSID 可含空格），存进板子，掉电不丢");
   LOGS("c         清除已保存的 WiFi（AP 仍然可以连）");
   LOGS("s         扫描周围 2.4 GHz AP，看热点到底可不可见");
+  LOGS("n         打印 STA 连接状态与 IP");
+  LOGS("p IP      钉死静态 IP（如 p 192.168.137.50），p 0 清除；DHCP 发不出地址时用");
+  LOGS("m         切换水平镜像（本模块默认已开）");
+  LOGS("v         切换垂直翻转");
 }
 
 static void handleCmd(const String &cmd) {
@@ -390,6 +405,73 @@ static void handleCmd(const String &cmd) {
       WiFi.scanDelete();
       break;
     }
+    case 'n': {
+      wl_status_t st = WiFi.status();
+      const char *nm = "?";
+      switch (st) {
+        case WL_IDLE_STATUS:     nm = "IDLE"; break;
+        case WL_NO_SSID_AVAIL:   nm = "扫不到该 SSID"; break;
+        case WL_SCAN_COMPLETED:  nm = "扫描完成"; break;
+        case WL_CONNECTED:       nm = "已连接"; break;
+        case WL_CONNECT_FAILED:  nm = "连接失败"; break;
+        case WL_CONNECTION_LOST: nm = "连接丢失"; break;
+        case WL_DISCONNECTED:    nm = "未连接"; break;
+        default: break;
+      }
+      LOGF("[net] status=%d(%s) STA_IP=%s AP_IP=%s\n", (int)st, nm,
+           WiFi.localIP().toString().c_str(), WiFi.softAPIP().toString().c_str());
+      break;
+    }
+    case 'm': {
+      prefs.begin("cam", false);
+      int hm = prefs.getInt("hmir", 1);
+      hm = hm ? 0 : 1;
+      prefs.putInt("hmir", hm);
+      prefs.end();
+      sensor_t *s = esp_camera_sensor_get();
+      if (s) s->set_hmirror(s, hm);
+      LOGF("[cmd] 水平镜像 -> %s\n", hm ? "开" : "关");
+      break;
+    }
+    case 'v': {
+      prefs.begin("cam", false);
+      int vf = prefs.getInt("vfl", 0);
+      vf = vf ? 0 : 1;
+      prefs.putInt("vfl", vf);
+      prefs.end();
+      sensor_t *s = esp_camera_sensor_get();
+      if (s) s->set_vflip(s, vf);
+      LOGF("[cmd] 垂直翻转 -> %s\n", vf ? "开" : "关");
+      break;
+    }
+    case 'p': {
+      String a = cmd.substring(1);
+      a.trim();
+      prefs.begin("wifi", false);
+      if (!a.length() || a == "0") {
+        prefs.remove("ip");
+        prefs.end();
+        LOGS("[cmd] 已清除静态 IP，重启后回到 DHCP");
+        break;
+      }
+      IPAddress ip, gw, mask(255, 255, 255, 0);
+      if (!ip.fromString(a)) {
+        prefs.end();
+        LOGS("[cmd] 格式: p 192.168.137.50  （p 0 = 清除）");
+        break;
+      }
+      gw = ip; gw[3] = 1;
+      prefs.putString("ip", a);
+      String ssid = prefs.getString("ssid", "");
+      String pass = prefs.getString("pass", "");
+      prefs.end();
+      WiFi.config(ip, gw, mask);
+      WiFi.disconnect(true);
+      delay(200);
+      LOGF("[cmd] 静态 IP %s / 网关 %s，重连…\n", ip.toString().c_str(), gw.toString().c_str());
+      if (ssid.length()) WiFi.begin(ssid.c_str(), pass.c_str());
+      break;
+    }
     case 'c': {
       prefs.begin("wifi", false);
       prefs.clear();
@@ -458,6 +540,7 @@ void setup() {
   prefs.begin("wifi", true);
   String ssid = prefs.getString("ssid", "");
   String pass = prefs.getString("pass", "");
+  String staticIp = prefs.getString("ip", "");
   prefs.end();
 
   WiFi.mode(WIFI_AP_STA);
@@ -465,12 +548,30 @@ void setup() {
   WiFi.softAP(AP_SSID, AP_PASS);
   LOGF("    AP  : %s / %s  ->  http://%s/\n",
                 AP_SSID, AP_PASS, WiFi.softAPIP().toString().c_str());
+  // 静态 IP：Windows 移动热点的 ICS DHCP 在某些配置下不起作用，此时直接钉死地址
+  if (staticIp.length()) {
+    IPAddress ip, gw, mask(255, 255, 255, 0);
+    if (ip.fromString(staticIp)) {
+      gw = ip; gw[3] = 1;
+      WiFi.config(ip, gw, mask);
+      LOGF("    STA : 静态 IP %s\n", staticIp.c_str());
+    }
+  }
   if (ssid.length()) {
     LOGF("    STA : 连接 %s …\n", ssid.c_str());
     WiFi.begin(ssid.c_str(), pass.c_str());
   } else {
     LOGS("    STA : 未配置。串口输入  w <SSID> <密码>  配一次，写进板子，掉电不丢");
   }
+
+  WiFi.onEvent([](WiFiEvent_t e, WiFiEventInfo_t info) {
+    if (e == ARDUINO_EVENT_WIFI_STA_CONNECTED) {
+      LOGS("[net] STA 已关联 AP，等 DHCP");
+    } else if (e == ARDUINO_EVENT_WIFI_STA_DISCONNECTED) {
+      LOGF("[net] STA 断开 reason=%d\n", (int)info.wifi_sta_disconnected.reason);
+      LOGS("      15=四次握手超时(密码错) 201=扫不到该 AP 205=关联被拒 2=认证过期");
+    }
+  });
 
   server.on("/",       handleRoot);
   server.on("/status", handleStatus);
@@ -491,6 +592,16 @@ void loop() {
   // STA 状态变化：连上就打印一次 IP，并起 mDNS
   static bool lastSta = false;
   static bool mdnsUp  = false;
+
+  // 网页点了分辨率按钮：在这里重建帧缓存（放在请求之外，避免浏览器超时）
+  if (gPendingFs >= 0) {
+    int i = gPendingFs;
+    gPendingFs = -1;
+    esp_camera_deinit();
+    camOK = camInit();
+    LOGF("[cmd] 重建 %s %s\n", kFs[i].name, camOK ? "成功" : "失败");
+  }
+
   bool staNow = (WiFi.status() == WL_CONNECTED);
   if (staNow != lastSta) {
     lastSta = staNow;

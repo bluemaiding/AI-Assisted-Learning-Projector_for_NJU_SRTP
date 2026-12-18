@@ -9,11 +9,14 @@
 #define PIN_SCCB_SCL   11
 
 // ---- DVP 8 位数据 ----
+// 注：D3 与 D4 在实物接线上互换了（实测 JPEG 头 "JFIF" 被打成 "RFQF"，
+// 即每个字节的 bit3/bit4 对调）。这里按实物接法映射，不必拆线。
+// 若日后把两根杜邦线换回 D3->7、D4->15，则本处也要换回来。
 #define PIN_D0          4
 #define PIN_D1          5
 #define PIN_D2          6
-#define PIN_D3          7
-#define PIN_D4         15
+#define PIN_D3         15
+#define PIN_D4          7
 #define PIN_D5         16
 #define PIN_D6         17
 #define PIN_D7         18
